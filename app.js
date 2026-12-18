@@ -1131,12 +1131,23 @@ const CALLBACK_TYPE_RE = /(?:ROUTINE\d*|CALLBACK[A-Z]?\d*|PROC[AW]?|HANDLER|FARP
 const ENUM_TYPE_RE = /(?:CLASS|_POLICY|_LEVELS?|_OPS|_TYPE|_FORMAT|_ACCESSOR|_MODE|_USE)$/;
 const HANDLE_TYPE_RE = /^(?:HANDLE|H[A-Z][A-Z0-9_]*|SOCKET|SC_HANDLE|\w+_HANDLE|PTP_(?:POOL|TIMER|WORK|WAIT|IO|CLEANUP_GROUP|CALLBACK_INSTANCE))$/;
 
+const C_BASE_TYPES = new Set(["char", "short", "int", "long", "unsigned", "signed", "float", "double", "void", "size_t", "wchar_t", "u_short", "u_long", "u_int"]);
+
 function normalizedParamType(signature) {
   const normalized = signature.replace(/\s+/g, " ").trim();
   const parts = normalized.split(" ");
   const name = parts.pop() || "";
   const stars = (name.match(/^\*+/) || [""])[0];
-  let type = parts.join(" ").replace(/\b(?:const|CONST|volatile)\b/g, "").replace(/\s+/g, " ").trim();
+  let type = parts
+    .filter((part) => !/^_\w*_$|^__drv_\w+$/.test(part)) // SAL: _Frees_ptr_opt_, __drv_aliasesMem
+    .join(" ")
+    .replace(/\b(?:const|CONST|volatile)\b/g, "")
+    .replace(/\s*\[\]/g, " *")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Macro placeholders ("type arg", "h arg") carry no C type: let the
+  // catalog's kind decide.
+  if (/^[a-z]\w*$/.test(type) && !C_BASE_TYPES.has(type)) type = "";
   if (stars) type = `${type} ${stars}`;
   return type.replace(/\s*\*/g, " *").replace(/\* \*/g, "**").trim();
 }

@@ -421,6 +421,19 @@ button {
   margin-top: 18px;
   display: grid;
   gap: 13px;
+  container-type: inline-size;
+}
+
+/* When the parameters column is narrow, give the value its own full-width
+   line and put the type select and quick buttons on the line below. */
+@container (max-width: 560px) {
+  .param-inputs .param-edit {
+    grid-template-columns: minmax(0, 1fr) 72px 42px 34px;
+  }
+
+  .param-edit .param-value {
+    grid-column: 1 / -1;
+  }
 }
 
 .param-label {
@@ -1091,12 +1104,7 @@ textarea:focus {
   }
 
   .param-edit {
-    grid-template-columns: minmax(0, 1fr) 72px 42px 34px;
     gap: 6px;
-  }
-
-  .param-edit .param-value {
-    grid-column: 1 / -1;
   }
 
   .candidate-card {
