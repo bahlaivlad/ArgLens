@@ -1262,8 +1262,14 @@ function flagResult(group, value) {
   return { names, remaining, exact: false };
 }
 
+// User-mode address ranges: 32-bit user space (64 KB .. 2 GB) and x64
+// user space above 4 GB (image bases at 0x140000000, heaps, stacks). The
+// 0x80000000..0xFFFFFFFF band is left out: there a value is far more often
+// a constant (GENERIC_READ, INFINITE, predefined HKEYs) than an address.
+// Keep in sync with _is_pointerish in ArgLens-IDA's scoring.py.
 function isPointerish(value) {
-  return value >= 0x10000 && value < 0x80000000;
+  return (value >= 0x10000 && value < 0x80000000) ||
+    (value >= 0x100000000 && value <= 0x7FFFFFFFFFFF);
 }
 
 function normalizeConstantValue(value) {
