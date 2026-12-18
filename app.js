@@ -1042,16 +1042,138 @@ function parseNumber(raw) {
   return n;
 }
 
+// Type groups let an argument be described by what it is rather than by its
+// value ("arg 2 is some string"). `aliases` is what the user may type in the
+// value field; the select writes the group's id.
+const TYPE_GROUPS = [
+  {
+    id: "string",
+    label: "String",
+    hint: "LPSTR, LPWSTR, LPCTSTR, char *, PUNICODE_STRING",
+    weight: 24,
+    aliases: /^(?:str(?:ing)?|text|(?:const\s+)?(?:LPC?[TW]?STR|PC?[TW]?STR|PC?Z?W?SZ|LPC?W?CH|PC?W?CH|BSTR|LPC?OLESTR|PC?UNICODE_STRING|UNICODE_STRING|PC?ANSI_STRING|ANSI_STRING|POEM_STRING|(?:unsigned\s+)?(?:char|wchar_t|WCHAR|CHAR|TCHAR|OLECHAR)\s*\*))$/i
+  },
+  {
+    id: "callback",
+    label: "Callback",
+    hint: "function pointer: *_ROUTINE, *PROC, *_CALLBACK",
+    weight: 24,
+    aliases: /^(?:callback|cb|code|func(?:tion)?|fn|proc|routine|FARPROC|LP\w*ROUTINE|P\w*CALLBACK\w*)$/i
+  },
+  {
+    id: "handle",
+    label: "Handle",
+    hint: "HANDLE, HKEY, HMODULE, SOCKET, SC_HANDLE",
+    weight: 18,
+    // Case-sensitive so "hex" or "hi" are not read as an H* handle type.
+    aliases: /^(?:[Hh]andle|H[A-Z][A-Z0-9_]*|[Ss]ocket|SOCKET|SC_HANDLE)$/
+  },
+  {
+    id: "pointer",
+    label: "Pointer",
+    hint: "any data pointer, including strings and callbacks",
+    weight: 12,
+    aliases: /^(?:ptr|pointer|addr(?:ess)?|buf(?:fer)?|out|(?:const\s+)?void\s*\*|L?PC?VOID|L?PBYTE|BYTE\s*\*)$/i
+  },
+  {
+    id: "bool",
+    label: "BOOL",
+    hint: "BOOL, BOOLEAN",
+    weight: 18,
+    aliases: /^(?:bool(?:ean)?)$/i
+  },
+  {
+    id: "flags",
+    label: "Flags / enum",
+    hint: "flag masks, access masks, enum values",
+    weight: 18,
+    aliases: /^(?:flags?|enum|mask|ACCESS_MASK|REGSAM)$/i
+  },
+  {
+    id: "number",
+    label: "Number",
+    hint: "any non-pointer integer: DWORD, ULONG, SIZE_T, flags, BOOL",
+    weight: 8,
+    aliases: /^(?:num(?:ber)?|int(?:eger)?|DWORD(?:64)?|ULONG(?:64|_PTR)?|U?INT(?:32|64)?|U?LONG|WORD|SIZE_T|size(?:_t)?|len(?:gth)?|count)$/i
+  }
+];
+
+const TYPE_GROUP_BY_ID = new Map(TYPE_GROUPS.map((group) => [group.id, group]));
+
+function parseTypeGroup(text) {
+  const s = text.trim().replace(/\s+/g, " ");
+  const group = TYPE_GROUPS.find((candidate) => candidate.id === s.toLowerCase() || candidate.aliases.test(s));
+  return group ? group.id : null;
+}
+
+function isUnknownToken(text) {
+  return /^(unknown|\?|unk)$/i.test(String(text ?? "").trim());
+}
+
 function parseArgument(raw) {
   const text = String(raw ?? "").trim();
-  if (!text || /^(unknown|\?|unk)$/i.test(text)) {
+  if (!text || isUnknownToken(text)) {
     return { raw: text || "unknown", unknown: true, value: null };
   }
   const value = parseNumber(text);
   if (value === null) {
+    const typeGroup = parseTypeGroup(text);
+    if (typeGroup) return { raw: text, unknown: false, value: null, typeGroup };
     return { raw: text, unknown: true, value: null };
   }
   return { raw: text, unknown: false, value };
+}
+
+// Which type groups a catalog parameter belongs to, read from its declared
+// C type (the catalog's `kind` is a scoring hint and is noisy for this).
+const STRING_TYPE_RE = /^(?:LPC?[TW]?STR|PC?[TW]?STR|PC?Z?W?SZ|LPC?W?CH|PC?W?CH|PC?[WT]?CHAR|BSTR|LPC?OLESTR|PC?UNICODE_STRING|PC?ANSI_STRING|POEM_STRING|PC?STRING|(?:unsigned )?(?:char|wchar_t|WCHAR|CHAR|TCHAR|OLECHAR) \*)$/;
+const CALLBACK_TYPE_RE = /(?:ROUTINE\d*|CALLBACK[A-Z]?\d*|PROC[AW]?|HANDLER|FARPROC)$/;
+const ENUM_TYPE_RE = /(?:CLASS|_POLICY|_LEVELS?|_OPS|_TYPE|_FORMAT|_ACCESSOR|_MODE|_USE)$/;
+const HANDLE_TYPE_RE = /^(?:HANDLE|H[A-Z][A-Z0-9_]*|SOCKET|SC_HANDLE|\w+_HANDLE|PTP_(?:POOL|TIMER|WORK|WAIT|IO|CLEANUP_GROUP|CALLBACK_INSTANCE))$/;
+
+function normalizedParamType(signature) {
+  const normalized = signature.replace(/\s+/g, " ").trim();
+  const parts = normalized.split(" ");
+  const name = parts.pop() || "";
+  const stars = (name.match(/^\*+/) || [""])[0];
+  let type = parts.join(" ").replace(/\b(?:const|CONST|volatile)\b/g, "").replace(/\s+/g, " ").trim();
+  if (stars) type = `${type} ${stars}`;
+  return type.replace(/\s*\*/g, " *").replace(/\* \*/g, "**").trim();
+}
+
+function paramTypeGroups(spec, signature) {
+  const type = normalizedParamType(signature || "");
+  const groups = new Set();
+  const hasStar = type.includes("*");
+  const isString = STRING_TYPE_RE.test(type) || (spec.kind === "stringptr" && !hasStar);
+  const isCallback = spec.kind === "codeptr" || (!hasStar && CALLBACK_TYPE_RE.test(type));
+  // P-prefixed names ending like an enum (PADMINISTRATOR_POWER_POLICY) are
+  // pointers, except the real enums that merely start with P.
+  const isEnumType = !hasStar && ENUM_TYPE_RE.test(type) && !/^L?P(?!ROCESS|OWER_|RIORITY)[A-Z]/.test(type);
+  const isHandle = !hasStar && !isEnumType && (HANDLE_TYPE_RE.test(type) || spec.kind === "handle");
+  const isPointer = isString || isCallback || hasStar ||
+    (!isHandle && !isEnumType && /^L?P[A-Z0-9_]/.test(type)) ||
+    (!type && ["ptr", "stringptr", "codeptr", "outptr"].includes(spec.kind));
+
+  if (isString) groups.add("string");
+  if (isCallback) groups.add("callback");
+  if (isHandle) groups.add("handle");
+  if (isPointer) groups.add("pointer");
+  if (!isPointer && !isHandle) {
+    groups.add("number");
+    if (spec.kind === "bool" || /^BOOL(?:EAN)?$/.test(type)) groups.add("bool");
+    if (spec.kind === "flags" || spec.kind === "enum" || isEnumType || /^(?:ACCESS_MASK|REGSAM|SECURITY_INFORMATION)$/.test(type)) {
+      groups.add("flags");
+    }
+  }
+  return groups;
+}
+
+function catalogParamGroups(entry, index) {
+  if (!entry.paramGroups) {
+    entry.paramGroups = entry.params.map((spec, i) => paramTypeGroups(spec, entry.signature[i]));
+  }
+  return entry.paramGroups[index];
 }
 
 function classifyArgument(arg) {
@@ -1113,6 +1235,15 @@ function isPointerish(value) {
 
 function normalizeConstantValue(value) {
   return value < 0 ? value >>> 0 : value;
+}
+
+function scoreTypeGroup(entry, index, arg) {
+  const group = TYPE_GROUP_BY_ID.get(arg.typeGroup);
+  const type = splitSignatureParam(entry.signature[index] || "").type;
+  if (!catalogParamGroups(entry, index).has(arg.typeGroup)) {
+    return { score: 0, note: `${type} is not a ${group.label.toLowerCase()}`, compatible: false };
+  }
+  return { score: group.weight, maxScore: group.weight, note: `${group.label.toLowerCase()} type (${type})`, compatible: true };
 }
 
 function scoreParam(spec, arg) {
@@ -1270,11 +1401,13 @@ function scoreApi(entry, args) {
   const evidence = [];
 
   for (let i = 0; i < entry.params.length; i += 1) {
-    const result = scoreParam(entry.params[i], args[i]);
+    const result = args[i].typeGroup
+      ? scoreTypeGroup(entry, i, args[i])
+      : scoreParam(entry.params[i], args[i]);
     if (!result.compatible) return null;
     score += result.score;
     if (!result.neutral) {
-      maxScore += maxScoreForParam(entry.params[i]);
+      maxScore += result.maxScore ?? maxScoreForParam(entry.params[i]);
     }
     evidence.push({
       index: i + 1,
@@ -1289,11 +1422,11 @@ function scoreApi(entry, args) {
 
   if (entry.name === "VirtualAlloc" && args.length === 4) {
     if (args[0].value === 0) { score += 10; maxScore += 10; }
-    else if (!args[0].unknown) maxScore += 10;
+    else if (args[0].value !== null) maxScore += 10;
     if (args[2].value === 0x3000) { score += 18; maxScore += 18; }
-    else if (!args[2].unknown) maxScore += 18;
+    else if (args[2].value !== null) maxScore += 18;
     if (args[3].value === 0x40) { score += 20; maxScore += 20; }
-    else if (!args[3].unknown) maxScore += 20;
+    else if (args[3].value !== null) maxScore += 20;
   }
 
   if (entry.system) { score += 2; maxScore += 2; }
@@ -1696,25 +1829,49 @@ function renderParamInputs() {
   els.paramInputs.innerHTML = "";
   for (let i = 0; i < count; i += 1) {
     const row = els.paramTemplate.content.firstElementChild.cloneNode(true);
-    const arg = parseArgument(currentValues[i]);
     row.querySelector(".param-label").textContent = `arg ${i}`;
     const input = row.querySelector(".param-value");
-    input.value = currentValues[i] ?? "";
-    input.classList.toggle("is-unknown", arg.unknown);
-    input.placeholder = "hex or dec";
-    input.addEventListener("input", () => {
+    const typeSelect = row.querySelector(".param-type");
+    typeSelect.innerHTML = [
+      '<option value="">Value</option>',
+      ...TYPE_GROUPS.map((group) => `<option value="${group.id}" title="${escapeHtml(group.hint)}">${escapeHtml(group.label)}</option>`)
+    ].join("");
+
+    // "unknown" is shown as a placeholder, never as field text, so typing
+    // replaces it instead of appending to it.
+    const syncField = () => {
+      const value = currentValues[i] ?? "";
+      const unknownMarked = isUnknownToken(value);
+      const arg = parseArgument(value);
+      if (document.activeElement !== input || unknownMarked) input.value = unknownMarked ? "" : value;
+      input.placeholder = unknownMarked ? "unknown" : "hex, dec or type";
+      input.classList.toggle("is-unknown", arg.unknown);
+      input.classList.toggle("is-type", Boolean(arg.typeGroup));
+      typeSelect.value = arg.typeGroup || "";
+      typeSelect.classList.toggle("is-set", Boolean(arg.typeGroup));
+    };
+    const commit = (value) => {
       disassemblyAnalysis = { fromPaste: false, argStorages: [], returnStorage: "eax" };
-      currentValues[i] = input.value;
-      input.classList.toggle("is-unknown", parseArgument(input.value).unknown);
+      currentValues[i] = value;
+      syncField();
       runSearch({ resetSelection: true });
+    };
+
+    syncField();
+    input.addEventListener("input", () => commit(input.value));
+    typeSelect.addEventListener("change", () => {
+      if (typeSelect.value) {
+        commit(typeSelect.value);
+        input.value = typeSelect.value;
+      } else {
+        commit("");
+        input.focus();
+      }
     });
     row.querySelectorAll(".quick-value").forEach((button) => {
       button.addEventListener("click", () => {
-        disassemblyAnalysis = { fromPaste: false, argStorages: [], returnStorage: "eax" };
-        currentValues[i] = button.dataset.value;
-        input.value = currentValues[i];
-        input.classList.toggle("is-unknown", parseArgument(currentValues[i]).unknown);
-        runSearch({ resetSelection: true });
+        commit(button.dataset.value);
+        if (!isUnknownToken(button.dataset.value)) input.value = button.dataset.value;
       });
     });
     els.paramInputs.append(row);
@@ -1747,7 +1904,7 @@ function renderResults(results, selectedIndex = 0) {
   if (!results.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    const hasInput = currentValues.some((v) => v && !/^(unknown|\?|unk)$/i.test(String(v)));
+    const hasInput = currentValues.some((v) => v && !isUnknownToken(v));
     empty.textContent = hasInput
       ? "No compatible APIs for these arguments."
       : "Input arguments or paste disassembly to start a search.";
@@ -1832,7 +1989,7 @@ function renderResults(results, selectedIndex = 0) {
       card.setAttribute("aria-label", `Show details for ${entry.name}`);
       card.innerHTML = `
         <div class="candidate-row-main">
-          <h3>${escapeHtml(entry.name)}</h3>
+          <h3 title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</h3>
           <div class="compact-ida-prototype">${escapeHtml(formatCompactIdaPrototypes(entry))}</div>
         </div>
         <div class="compact-signature">${escapeHtml(formatCompactSignature(entry))}</div>
@@ -1862,12 +2019,14 @@ function scoreBackground(score) {
 
 function formatArgument(arg) {
   if (arg.unknown) return "unknown";
+  if (arg.typeGroup) return arg.typeGroup;
   if (arg.value === null) return "unparsed";
   return `${toHex(arg.value)} (${arg.value})`;
 }
 
 function displayArgValue(arg) {
   if (arg.unknown) return "?";
+  if (arg.typeGroup) return TYPE_GROUP_BY_ID.get(arg.typeGroup).id;
   if (arg.value === null) return arg.raw || "?";
   if (/^-?0x/i.test(arg.raw) || /h$/i.test(arg.raw)) return arg.raw;
   return String(arg.value);
@@ -1966,6 +2125,7 @@ function describeEvidence(item) {
   const { name } = splitSignatureParam(item.signature || `arg${item.index}`);
   const arg = item.arg;
   if (arg.unknown) return { main: `${name} = unknown`, note: "Ignored while ranking" };
+  if (arg.typeGroup) return { main: `${name} : ${splitSignatureParam(item.signature).type}`, note: `Matches the ${TYPE_GROUP_BY_ID.get(arg.typeGroup).label.toLowerCase()} type you entered` };
   if (arg.value === 0) {
     if (item.kind === "bool") return { main: `${name} = FALSE`, note: item.note };
     return { main: `${name} = NULL`, note: name === "lpAddress" ? "Let the system choose the base address" : item.note };

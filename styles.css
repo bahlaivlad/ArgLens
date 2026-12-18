@@ -431,8 +431,47 @@ button {
 
 .param-edit {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 72px 42px 34px;
+  grid-template-columns: minmax(0, 1fr) 118px 72px 42px 34px;
   gap: 5px;
+}
+
+.param-type {
+  min-width: 0;
+  min-height: 42px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23857d74' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 9px center / 12px,
+    #f1ece5;
+  color: #6e6861;
+  padding: 0 26px 0 10px;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.param-type:hover {
+  background-color: #ece4d5;
+  color: var(--accent);
+}
+
+.param-type:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(201, 102, 66, 0.16);
+}
+
+.param-type.is-set {
+  border-color: rgba(201, 102, 66, 0.35);
+  background-color: #f7e6dc;
+  color: var(--accent);
+}
+
+.param-value.is-type {
+  color: var(--accent);
 }
 
 .param-value {
@@ -896,12 +935,16 @@ textarea:focus {
 .evidence-list {
   margin-top: 16px;
   display: grid;
+  grid-template-columns: minmax(70px, max-content) minmax(0, 1fr);
 }
 
+/* Rows share the list's columns so the value column grows to fit the
+   widest value (e.g. 0x140000000) instead of wrapping it mid-number. */
 .evidence-line {
+  grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: 70px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: subgrid;
+  column-gap: 14px;
   padding: 11px 0;
   border-top: 1px solid var(--line);
 }
@@ -914,9 +957,7 @@ textarea:focus {
   color: var(--accent);
   font-family: var(--mono);
   font-size: 0.88rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-all;
+  white-space: nowrap;
 }
 
 .evidence-main {
@@ -960,6 +1001,9 @@ textarea:focus {
   font-family: var(--mono);
   font-size: 0.94rem;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .candidate-row-main {
@@ -1051,14 +1095,24 @@ textarea:focus {
     gap: 6px;
   }
 
+  .param-edit .param-value {
+    grid-column: 1 / -1;
+  }
+
   .candidate-card {
     padding: 26px 22px;
   }
 
   .candidate-head,
   .candidate-row,
+  .evidence-list,
   .evidence-line {
     grid-template-columns: 1fr;
+  }
+
+  .evidence-value {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .candidate-row {

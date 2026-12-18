@@ -252,7 +252,8 @@
       <div class="param-row">
         <label class="param-label"></label>
         <div class="param-edit">
-          <input class="param-value" type="text" spellcheck="false" aria-label="Argument value" title="Enter a value: hex (40h, 0x3000), decimal (4096), or NULL. Click ? to mark as unknown.">
+          <input class="param-value" type="text" spellcheck="false" aria-label="Argument value or type" title="Enter a value — hex (40h, 0x3000), decimal (4096) or NULL — or a type such as LPWSTR, char *, HANDLE or string. Click ? to mark as unknown.">
+          <select class="param-type" aria-label="Argument type group" title="Match on the argument's type instead of its value"></select>
           <button class="quick-value" type="button" data-value="0" title="Set this argument to 0 / NULL">0/NULL</button>
           <button class="quick-value" type="button" data-value="-1" title="Set this argument to -1 (often INVALID_HANDLE_VALUE or INFINITE)">-1</button>
           <button class="quick-value" type="button" data-value="unknown" title="Mark this argument as unknown — it will be skipped in scoring">?</button>
