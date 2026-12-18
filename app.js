@@ -633,6 +633,7 @@ const FLAG_DEFS = {
 };
 
 const DOC_HEADER_OVERRIDES = {
+  LoadString: "winuser",
   AdjustTokenPrivileges: "securitybaseapi",
   BCryptCloseAlgorithmProvider: "bcrypt",
   BCryptCreateHash: "bcrypt",
@@ -1016,6 +1017,20 @@ function toHex(value) {
   return `0x${unsigned.toString(16).toUpperCase()}`;
 }
 
+// x64 code loads negative 32-bit constants sign-extended to 64 bits:
+// `mov rcx, 0FFFFFFFF80000002h` is HKEY_LOCAL_MACHINE, `0FFFFFFFFFFFFFFFFh`
+// is -1. Those don't fit a double exactly, so read them as the 32-bit
+// negative they stand for.
+function signExtended32(s) {
+  let hex = null;
+  if (/^0x[0-9a-f]+$/i.test(s)) hex = s.slice(2);
+  else if (/^[0-9a-f]+h$/i.test(s)) hex = s.slice(0, -1);
+  if (hex === null) return null;
+  hex = hex.replace(/^0+/, "");
+  if (hex.length !== 16 || !/^ffffffff[89a-f]/i.test(hex)) return null;
+  return Number.parseInt(hex.slice(8), 16) - 0x100000000;
+}
+
 function parseNumber(raw) {
   if (!raw) return null;
   let s = raw.trim().replace(/[`_]/g, "");
@@ -1025,6 +1040,8 @@ function parseNumber(raw) {
   s = s.replace(/^offset\s+/i, "");
   s = s.replace(/^large\s+/i, "");
   s = s.split(/\s/)[0].replace(/,$/, "");
+  const signExtended = signExtended32(s);
+  if (signExtended !== null) return signExtended;
   let n = null;
   if (/^-?0x[0-9a-f]+$/i.test(s)) n = Number.parseInt(s, 16);
   else if (/^-?[0-9a-f]+h$/i.test(s)) {
@@ -1180,6 +1197,11 @@ function paramTypeGroups(spec, signature) {
   return groups;
 }
 
+function catalogParamType(entry, index) {
+  if (!entry.paramTypes) entry.paramTypes = entry.signature.map(normalizedParamType);
+  return entry.paramTypes[index];
+}
+
 function catalogParamGroups(entry, index) {
   if (!entry.paramGroups) {
     entry.paramGroups = entry.params.map((spec, i) => paramTypeGroups(spec, entry.signature[i]));
@@ -1257,9 +1279,52 @@ function scoreTypeGroup(entry, index, arg) {
   return { score: group.weight, maxScore: group.weight, note: `${group.label.toLowerCase()} type (${type})`, compatible: true };
 }
 
-function scoreParam(spec, arg) {
+// Predefined registry root keys (winreg.h). x64 code passes them
+// sign-extended (0xFFFFFFFF80000002), which parseNumber reads as negative.
+const PREDEFINED_HKEYS = {
+  0x80000000: "HKEY_CLASSES_ROOT",
+  0x80000001: "HKEY_CURRENT_USER",
+  0x80000002: "HKEY_LOCAL_MACHINE",
+  0x80000003: "HKEY_USERS",
+  0x80000004: "HKEY_PERFORMANCE_DATA",
+  0x80000005: "HKEY_CURRENT_CONFIG",
+  0x80000006: "HKEY_DYN_DATA",
+  0x80000007: "HKEY_CURRENT_USER_LOCAL_SETTINGS",
+  0x80000050: "HKEY_PERFORMANCE_TEXT",
+  0x80000060: "HKEY_PERFORMANCE_NLSTEXT"
+};
+
+function predefinedHkeyName(value) {
+  if (value === null || value === 0) return null;
+  const key = value < 0 && value >= -0x80000000 ? value >>> 0 : value;
+  return PREDEFINED_HKEYS[key] || null;
+}
+
+// Rules that depend on the parameter's declared C type rather than its
+// catalog kind. Returns a full scoreParam result, or null to fall through.
+function scoreByParamType(type, value) {
+  if (type === "HKEY" && value !== 0) {
+    const name = predefinedHkeyName(value);
+    if (name) return { score: 24, maxScore: 24, note: name, compatible: true };
+    // Anything else must be a key handle from RegOpenKeyEx/RegCreateKeyEx:
+    // a small positive handle value, never an address like 0x140000000.
+    if (value < 0 || value >= 0x80000000) {
+      return { score: 0, note: "not a predefined key or an opened key handle", compatible: false };
+    }
+  }
+  if ((type === "HMODULE" || type === "HINSTANCE") && value > 0 && value % 0x10000 === 0) {
+    // Modules load at 64 KB-aligned bases (0x400000, 0x140000000, ...).
+    return { score: 10, maxScore: 10, note: "module base address", compatible: true };
+  }
+  return null;
+}
+
+function scoreParam(spec, arg, paramType = "") {
   if (arg.unknown) return { score: 0, note: "unknown", compatible: true, neutral: true };
   if (arg.value === null) return { score: 0, note: "unparsed value", compatible: false };
+
+  const typed = scoreByParamType(paramType, arg.value);
+  if (typed) return typed;
 
   let value = arg.value;
   // On an unsigned-typed slot, treat -1 as the 32-bit all-ones sentinel
@@ -1414,7 +1479,7 @@ function scoreApi(entry, args) {
   for (let i = 0; i < entry.params.length; i += 1) {
     const result = args[i].typeGroup
       ? scoreTypeGroup(entry, i, args[i])
-      : scoreParam(entry.params[i], args[i]);
+      : scoreParam(entry.params[i], args[i], catalogParamType(entry, i));
     if (!result.compatible) return null;
     score += result.score;
     if (!result.neutral) {
@@ -2146,6 +2211,8 @@ function describeEvidence(item) {
     const sizeNote = kb >= 1 ? `≈ ${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB region` : "size in bytes";
     return { main: `${name} = ${arg.value} bytes`, note: sizeNote };
   }
+  const hkeyName = splitSignatureParam(item.signature || "").type === "HKEY" ? predefinedHkeyName(arg.value) : null;
+  if (hkeyName) return { main: `${name} = ${hkeyName}`, note: "predefined registry key" };
   const constantNote = item.note.split(",")[0];
   if (/[A-Z0-9_]+\s*(\||$)/.test(constantNote) && /[A-Z]/.test(constantNote)) {
     return { main: `${name} = ${constantNote}`, note: flagNamesFromValue(arg.value).join(" | ") || item.note };
