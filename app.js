@@ -1325,11 +1325,12 @@ function analyzeDisassembly(text) {
       });
     }
 
-    const movMatch = noComment.match(/\b(?:mov|lea)\s+((?:[re])?(?:ax|bx|cx|dx|si|di|bp|sp)|r(?:8|9|10|11|12|13|14|15)(?:d|w|b)?)\s*,\s*(.+)$/i);
+    const movMatch = noComment.match(/\b(mov|lea)\s+((?:[re])?(?:ax|bx|cx|dx|si|di|bp|sp)|r(?:8|9|10|11|12|13|14|15)(?:d|w|b)?)\s*,\s*(.+)$/i);
     if (movMatch) {
+      const source = movMatch[3].replace(/,$/, "").trim();
       registers.push({
-        register: normalizeRegister(movMatch[1]),
-        raw: movMatch[2].replace(/,$/, "").trim(),
+        register: normalizeRegister(movMatch[2]),
+        raw: /^lea$/i.test(movMatch[1]) ? leaEffectiveAddress(source) : source,
         lineIndex
       });
     }
@@ -1376,6 +1377,24 @@ function analyzeDisassembly(text) {
     callTarget,
     returnStorage: usesX64Registers(registers) ? "rax" : "eax"
   };
+}
+
+// lea loads the address itself, not the memory at it, so an absolute
+// operand such as IDA's `cs:140000000h`, `[140000000h]` or an auto-named
+// label like `unk_140123456` resolves to that address. Register-relative
+// forms (`[rbx+8]`, `[rip+...]`) stay as written and parse as unknown.
+function leaEffectiveAddress(operand) {
+  const s = operand
+    .replace(/^(?:qword|dword|word|byte)?\s*(?:ptr\s+)?/i, "")
+    .replace(/^(?:cs|ds|ss|es):/i, "")
+    .replace(/^\[\s*(.+?)\s*\]$/, "$1");
+  if (/^(?:0x[0-9a-f]+|[0-9a-f]+h|\d+)$/i.test(s)) {
+    const value = parseNumber(s);
+    if (value !== null) return `0x${value.toString(16).toUpperCase()}`;
+  }
+  const label = s.match(/^(?:unk|byte|word|dword|qword|xmmword|off|stru|asc|sub|loc|nullsub|j_sub)_([0-9a-f]+)$/i);
+  if (label) return `0x${label[1].toUpperCase()}`;
+  return operand;
 }
 
 function normalizeRegister(register) {
